@@ -14,7 +14,8 @@
 //                                 (+ 2026-07-12 safety-net: projects whose Next
 //                                  Action names a CIC decision but have no row)
 //   1b 📅 APPOINTMENTS          — Google Calendar: Today + Upcoming (next 7 days)
-//   2. 🎯 BUILD FOCUS           — projects by Build Priority; #1 = today's one thing
+//   2. 🎯 BUILD FOCUS           — OSes with build work left, by Build Priority
+//                                 (blueprint/master excluded); #1 = today's one thing
 //   3. 🔥 PRIORITIES            — tasks WITH a Precedence, tiered, ready-above-blocked
 //   4. 📅 DATED WATCH — DEADLINES — Watch-List items WITH a Target Date (overdue ⚠️;
 //                                 >30d overdue demoted to a 🕸 STALE bucket)
@@ -191,7 +192,7 @@ function sendDailyBrief() {
   });
   const untrackedDecisions = projects
     .filter((p) => p.nextAction && CIC_DECISION_RE.test(p.nextAction) && !handoffProjIds[p.id])
-    .map((p) => ({ name: p.name, note: p.nextAction, url: p.url }));
+    .map((p) => ({ name: p.name, tag: p.name, note: p.nextAction, url: p.url }));
 
   // --- Project classification (Projects "Brief Section") ---
   //   "Standalone block" → 📦 STANDALONES (self-contained, own tasks)
@@ -673,11 +674,34 @@ function isWatchRenderEligible_(w, now) {
   return false;
 }
 
-// Build % label for an OS row. Milestone-synced OSes (Build Milestones defined)
-// render the live number with no caveat; un-synced OSes carry "(interim)".
+// Effective Build % fraction for an OS — the number that tracks the blueprint
+// (2026-07-13). Build % = milestones done ÷ total, per the CO ruling: it reads
+// the OS's OWN 'Overall % (rollup)' (average of that OS's 🧩 Build Milestones
+// 'Value', where Value = Done→1/0), so as milestones get checked off the number
+// moves on its own. That rollup lives on every project row, not just the master.
+// Falls back to the manual 'Build %' interim estimate only when the OS has no
+// milestones seeded yet, or when the rollup doesn't resolve over the REST API
+// (nested-rollup limit) — a safe degradation to today's behavior. Returns null
+// if neither source is set.
+function buildPct_(p) {
+  if (p.buildSynced && typeof p.overallPctRollup === 'number') return p.overallPctRollup;
+  return (p.buildPctManual == null) ? null : p.buildPctManual;
+}
+
+// Whether an OS's Build % is genuinely milestone-derived (blueprint-tracked) vs.
+// a manual interim estimate. True only when milestones are seeded AND the rollup
+// resolved — that's the case that drops the "(interim)" caveat.
+function buildIsSynced_(p) {
+  return p.buildSynced && typeof p.overallPctRollup === 'number';
+}
+
+// Build % label for an OS row. Milestone-synced OSes render the live,
+// blueprint-derived number with no caveat; un-synced OSes show the manual
+// estimate flagged "(interim)".
 function buildPctLabel_(p) {
-  if (p.buildPctManual == null) return 'Build %: not set';
-  return `Build ${Math.round(p.buildPctManual * 100)}%${p.buildSynced ? '' : ' (interim)'}`;
+  const pct = buildPct_(p);
+  if (pct == null) return 'Build %: not set';
+  return `Build ${Math.round(pct * 100)}%${buildIsSynced_(p) ? '' : ' (interim)'}`;
 }
 
 // §2.2a — a task is READY unless it's status Blocked or has unresolved Blocked By
@@ -716,6 +740,20 @@ function relayLine_(t, projectsById, indent) {
   return `${indent}↪ complete → paste to Cowork: Mark Done "${t.name}" (${tag})`;
 }
 
+// Paste-ready ROUTE relay for an untracked decision (2026-07-13). A project's
+// Next Action names a CIC decision but no Handoff row carries it — the old nag
+// only pointed it out. This gives it the same one-tap loop as relayLine_: the
+// CIC pastes it into the Cowork thread and Cowork (single writer) opens the
+// Handoff row so the decision lands in the authoritative queue. Single-writer
+// doctrine preserved — no write path in this file. `d` = an untrackedDecisions
+// entry {name, tag, note, url}.
+function decisionRouteLine_(d, indent) {
+  const title = (d.note || d.name || 'decision').replace(/\s+/g, ' ').trim();
+  const short = title.length > 80 ? title.substring(0, 77) + '...' : title;
+  return `${indent}↪ route → paste to Cowork: Open Handoff "${short}" · ` +
+         `To Project ${d.tag} · Escalation CIC · Status Pending`;
+}
+
 // Day part (YYYY-MM-DD) of an ISO date string, or '' if absent.
 function dayOf_(iso) { return iso ? iso.substring(0, 10) : ''; }
 
@@ -729,26 +767,40 @@ function buildHeader_(now) {
   ].join('\n');
 }
 
-// 🎯 BUILD FOCUS (CO task) — the day's compass. Projects with a Build Priority
-// set, ascending (1 = the one thing). Top 3 render with their Next Action; #1 is
-// highlighted, #2/#3 are "next up"; #4..N collapse to a dim "Full order" name
-// list. Rows with blank Build Priority are excluded.
+// 🎯 BUILD FOCUS (CO task) — the day's compass, derived from ACTUAL OS build
+// status, not the blueprint (2026-07-13). What belongs here is "which OS to build
+// next, and what's holding it up." Two rules make it honest:
+//   (1) The master/blueprint row (Life OS, Brief Section "Overall (master)") is
+//       EXCLUDED. It's the constitution — there's no build to focus on — but its
+//       Build Priority = 1 used to park it permanently at #1 as "today's one
+//       thing," headlining a stale/closed Next Action. Excluded rows drop too.
+//   (2) An OS with nothing left to build drops off: Build % ≥ 100, or Phase =
+//       Operational / Archived. Focus is on what's unbuilt, not what's done.
+// The remaining OSes rank by Build Priority ascending — that field IS the CO's
+// dependency sequence (build #1 before the ones after it), so #1 is the section
+// that gates the rest. Each row shows its live Build % (milestone-tracked where
+// seeded) so the compass reflects real progress, and its Next Action so the hold
+// is visible.
 function buildBuildFocusSection_(projects) {
-  const ranked = (projects || [])
-    .filter((p) => typeof p.buildPriority === 'number')
-    .sort((a, b) => a.buildPriority - b.buildPriority);
+  const buildable = (projects || []).filter((p) =>
+    typeof p.buildPriority === 'number' &&
+    p.briefSection !== 'Overall (master)' &&
+    p.briefSection !== 'Excluded' &&
+    p.phase !== 'Operational' && p.phase !== 'Archived' &&
+    !(buildPct_(p) != null && buildPct_(p) >= 1));
+  const ranked = buildable.sort((a, b) => a.buildPriority - b.buildPriority);
   if (ranked.length === 0) {
-    return '=== 🎯 BUILD FOCUS ===\n(no Build Priority set)';
+    return '=== 🎯 BUILD FOCUS ===\n(no OS with build work outstanding)';
   }
   const top = ranked.slice(0, 3);
   const rest = ranked.slice(3);
-  const lines = [`=== 🎯 BUILD FOCUS — today's one thing: #${top[0].buildPriority} ${top[0].name} ===`];
+  const lines = [`=== 🎯 BUILD FOCUS — today's one thing: ${top[0].name} (${buildPctLabel_(top[0])}) ===`];
   top.forEach((p, i) => {
     if (i === 1) lines.push('next up:');
     const star = (i === 0) ? '⭐ ' : '';
     let na = p.nextAction || '';
     if (na.length > 160) na = na.substring(0, 157) + '...';
-    lines.push(`${star}${p.buildPriority}. ${p.name}${na ? ' — ' + na : ''}`);
+    lines.push(`${star}${i + 1}. ${p.name} — ${buildPctLabel_(p)}${na ? ' — ' + na : ''}`);
   });
   if (rest.length) {
     lines.push(`Full order: ${rest.map((p) => p.name).join(', ')}`);
@@ -881,11 +933,14 @@ function buildNeedsDecisionSection_(handoffs, projectsById, untracked) {
   }
   if (untracked && untracked.length) {
     lines.push('');
-    lines.push('⚠️ Looks like a decision but has NO Handoff row (open one to route it):');
+    lines.push('⚠️ Looks like a decision but has NO Handoff row (route it into your queue):');
     untracked.forEach((u) => {
       let n = u.note || '';
       if (n.length > 140) n = n.substring(0, 137) + '...';
       lines.push(`   • ${u.name} — ${n} → ${u.url}`);
+      // Actionable route-back: paste the line so Cowork opens the Handoff row and
+      // the decision lands in the authoritative Pending+CIC queue above.
+      lines.push(decisionRouteLine_(u, '     '));
     });
   }
   return lines.join('\n');
@@ -949,7 +1004,7 @@ function buildStandalonesSection_(standaloneProjects, allActiveTasks, projectsBy
     return lines.join('\n');
   }
   standaloneProjects.forEach((p) => {
-    const bp = (p.buildPctManual != null) ? ` — ${buildPctLabel_(p)}` : '';
+    const bp = (buildPct_(p) != null) ? ` — ${buildPctLabel_(p)}` : '';
     lines.push('');
     if (isHomeWarranty_(p)) {
       lines.push(`${p.name} — ${homeWarrantyTicker_()}`);
@@ -1007,19 +1062,20 @@ function buildOperatingLayersSection_(projects, tasksByOS, watchByOwner, channel
     lines.push('(none)');
     return lines.join('\n');
   }
-  // Caveat shown ONLY while some OS is still on a manual Build %. Milestone-synced
-  // OSes (APE first) render their live number with no caveat; the note retires
-  // itself once every layer is synced.
-  if (projects.some((p) => p.buildPctManual != null && !p.buildSynced)) {
+  // Caveat shown ONLY while some OS is still on a manual (non-milestone) Build %.
+  // Milestone-synced OSes (APE first) render their live rollup number with no
+  // caveat; the note retires itself once every layer is milestone-tracked.
+  if (projects.some((p) => buildPct_(p) != null && !buildIsSynced_(p))) {
     lines.push('("(interim)" = manual Build % estimate; un-marked rows are milestone-synced)');
   }
   // "Overall (master)" drives the top-line System Overall; exclude it from the
-  // rendered layer rows so it doesn't appear twice.
+  // rendered layer rows so it doesn't appear twice. Sort by the effective Build %
+  // (milestone rollup where seeded, else manual), highest first.
   const sorted = projects.slice()
     .filter((p) => p.briefSection !== 'Overall (master)')
     .sort((a, b) => {
-      const av = (a.buildPctManual == null) ? -1 : a.buildPctManual;
-      const bv = (b.buildPctManual == null) ? -1 : b.buildPctManual;
+      const av = (buildPct_(a) == null) ? -1 : buildPct_(a);
+      const bv = (buildPct_(b) == null) ? -1 : buildPct_(b);
       if (av !== bv) return bv - av;
       return (a.name || '').localeCompare(b.name || '');
     });
