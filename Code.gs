@@ -103,6 +103,16 @@ const STALE_WATCH_DAYS = 30;
 // "every CIC decision = a Handoff row"; the nag enforces it.
 const CIC_DECISION_RE = /\bCIC\b[^.]*\b(decision|authoriz|approv|sign[- ]?off|flip)/i;
 
+// 🔎 Decision-safety-net EXCLUSION (2026-07-13, per XO finding). A recorded
+// decision is by definition NOT un-tracked — so if a Next Action cites a
+// Decision Log entry, it's already been made and logged; nagging to "open a
+// Handoff" would re-encode a closed decision as a fresh Pending row (the exact
+// stale/duplicate the queue-hygiene work removes). Suppress those: a field that
+// names "Decision Log" / "DL <id>" or embeds a 32-hex Notion page id is treated
+// as logged and excluded from the nag. (CIC_DECISION_RE still gates entry; this
+// only carves recorded decisions back out.)
+const DECISION_LOGGED_RE = /decision log|\bDL\b|\b[0-9a-f]{32}\b|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
 // =====================================================================
 // One-time setup — installs non-secret script properties. Idempotent.
 // SECRETS (NOTION_TOKEN) are intentionally NOT installed here — set manually
@@ -191,7 +201,8 @@ function sendDailyBrief() {
     (h.toProjectIds || []).concat(h.fromProjectIds || []).forEach((id) => { handoffProjIds[id] = true; });
   });
   const untrackedDecisions = projects
-    .filter((p) => p.nextAction && CIC_DECISION_RE.test(p.nextAction) && !handoffProjIds[p.id])
+    .filter((p) => p.nextAction && CIC_DECISION_RE.test(p.nextAction) && !handoffProjIds[p.id]
+      && !DECISION_LOGGED_RE.test(p.nextAction))  // recorded decision → not un-tracked (XO 2026-07-13)
     .map((p) => ({ name: p.name, tag: p.name, note: p.nextAction, url: p.url }));
 
   // --- Project classification (Projects "Brief Section") ---
