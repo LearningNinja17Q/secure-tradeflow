@@ -1,8 +1,14 @@
 # Discord Research Integration — Design Plan
 
-Status: **Design / not yet implemented**
+Status: **Pipeline implemented (Phase 0/1) + browser capture built (Phase 2, runs on your machine)**
 Owner: Brett Andrews
 Branch: `claude/discord-trading-info-integration-682hxs`
+
+> **Decisions locked in:** source channel is a plain `#` text channel
+> (`discord.com/channels/901217875690414091/1170395912695197776`), access is
+> paying-member only, capture is **scheduled gentle polling** via your own
+> logged-in Chrome, storage is a **local JSON file** Trading OS reads. See
+> §2 for why this is the low-risk shape and not a sanctioned feed.
 
 ## 1. Goal
 
@@ -207,7 +213,44 @@ Both still depend on §2: an MCP Discord server reads through a bot token too, s
 it needs a channel your bot can legitimately see (your own server via Follow, or
 owner cooperation). The compliance constraint doesn't change.
 
-## 11. Open questions (need answers before Phase 2)
+## 11. What's built (this branch)
+
+```
+utils/parse.js        raw Discord text -> structured record (best-effort, keeps rawText)
+utils/classify.js     tags: setup / catalyst / conviction / noise / watchlist (+ context)
+utils/store.js        idempotent append to local JSON store (dedupe by message id)
+discord/pipeline.js   source-independent core: parse -> classify -> store
+discord/capture.js    scheduled, read-only, jittered browser capture via YOUR Chrome (CDP)
+hitl/confirm.js       confirm / conflict / no-data lookup for a signal candidate
+scripts/demo.js       end-to-end demo against fixtures — NO Discord access needed
+fixtures/             sample trade-idea messages
+.env.example          config (channel URL, CDP endpoint, polling, store path)
+```
+
+Try it with zero Discord access / zero credentials:
+
+```
+npm run demo
+```
+
+Run the live capture on your machine (after the Chrome setup in
+`discord/capture.js`):
+
+```
+npm install          # pulls playwright
+npm run capture
+```
+
+The store at `data/research-context.json` is what the rest of Trading OS reads.
+
+### Not built / deliberately excluded
+- Any unattended headless scraper or detection-evasion — that is the pattern
+  that gets accounts banned (§2). Capture stays human-present and read-only.
+- Notion writer (`utils/notion.js`) — you chose the local-file store for now;
+  the pipeline's `store` layer can be swapped for Notion later without touching
+  parse/classify.
+
+## 12. Open questions (need answers before going live)
 
 1. Are the community's signal/research channels **Announcement** channels
    (Follow-able), or plain text channels? This decides whether Phase 2
